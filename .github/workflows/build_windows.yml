@@ -1,0 +1,36 @@
+name: Native build / windows
+
+on:
+  workflow_dispatch: 
+
+jobs:
+  build_native_windows:
+    runs-on: windows-2025-vs2026
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+      - name: Install conan in a venv
+        run: |
+          python -m venv venv && venv\Scripts\Activate.ps1
+          pip install -r requirements.txt
+      - name: Enter vs devshell and build
+        run: |
+          & "C:\Program Files\Microsoft Visual Studio\18\Enterprise\Common7\Tools\Launch-VsDevShell.ps1"
+          venv\Scripts\Activate.ps1
+
+          $env:path += ";C:\Program Files (x86)\Microsoft Visual Studio\Installer"
+          
+          echo "Install project profiles and settings:"
+          conan config install conan
+
+          echo "Initialize submodules (includes the custom Qt recipe fork) and export:"
+          git submodule update --init --recursive
+          conan remote add conan-local-index ext/conan-center-index
+          python3 tools/export_conan_recipes.py
+
+          echo "Install dependencies and generate build files:"
+          conan install . -pr:h msvc_release -pr:b msvc_release --build=missing
+          cmake --preset default
+          cmake --build conanbuild/Release --config Release
+
+          ls
