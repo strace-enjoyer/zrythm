@@ -3,34 +3,97 @@ name: Native build / windows
 on:
   workflow_dispatch: 
 
+env:
+  # stage: configure
+  # .configure-windows-template (revdep of configure:windows)
+  GIT_DEPTH: 0
+  # stage: build
+  # .windows-template
+  GIT_SUBMODULE_STRATEGY: recursive
+  INSTALLDIR: "install_windows"
+  VSLANG: "1033"
+  # MSVC target arch to initialize the VS dev shell for (x64 or arm64)
+  VS_DEV_SHELL_ARCH: "x64"
+  # use /MP1 to disable parallel builds if the compiler messages are hard to read
+  CL: "/MP" # prepended to the cl command
+  _CL_: "" # appended to the cl command
+  _LINK_: ""
+  # .build-windows-template
+  CPACK_SYSTEM_NAME: "win64"
+  RUN_BENCHMARKS: "0"
+  # build:windows
+  # RUN_BENCHMARKS: "0"
+  BUILD_TYPE: "Release"
+  HOST_PROFILE: "msvc_release"
+
 jobs:
   build_native_windows:
     runs-on: windows-2025-vs2026
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@v7
-      - name: Install conan in a venv
+    steps: 
+      - name: Build
         run: |
-          python -m venv venv && venv\Scripts\Activate.ps1
-          pip install -r requirements.txt
-      - name: Enter vs devshell and build
-        run: |
-          & "C:\Program Files\Microsoft Visual Studio\18\Enterprise\Common7\Tools\Launch-VsDevShell.ps1"
-          venv\Scripts\Activate.ps1
+          echo "configure:windows"
+          echo ".configure-windows-template"
+          conan install . -pr:h ${env:HOST_PROFILE} -pr:b ${env:BUILD_PROFILE} --build=missing --lockfile=conan.lock
+          cmake --preset default -DZRYTHM_WITH_ASIO=ON
+          echo ".windows-with-conan"
+          echo "*windows-enable-vs-env"
+          # Locate the newest VS installation via vswhere (ships with the VS Installer
+          # at a fixed path, including on ARM64) instead of hardcoding the path
+          $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          Import-Module "${vsPath}\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
 
-          $env:path += ";C:\Program Files (x86)\Microsoft Visual Studio\Installer"
-          
-          echo "Install project profiles and settings:"
+          # Enter-VsDevShell echoes multi-line environment variable values (e.g.
+          # CI_COMMIT_MESSAGE, file-type CI variables) to the console (known VS bug,
+          # Developer Community #1503548). Remove them for the call and restore them
+          # afterwards so they stay available to the rest of the job.
+          $multiLineEnvVars = @{}; @(Get-ChildItem Env:) | Where-Object { $_.Value.Contains("`n") } | ForEach-Object { $multiLineEnvVars[$_.Name] = $_.Value }
+          '@($multiLineEnvVars.Keys) | ForEach-Object { Remove-Item "Env:$_" }'
+          Enter-VsDevShell -VsInstallPath "${vsPath}" -SkipAutomaticLocation -DevCmdArguments "-arch=${env:VS_DEV_SHELL_ARCH}"
+          $multiLineEnvVars.GetEnumerator() | ForEach-Object { Set-Item "Env:$($_.Key)" $_.Value }
+          python -m venv venv
+          echo "*windows-activate-venv"
+          ./venv/Scripts/Activate.ps1
+          python -m pip install -r requirements.txt
           conan config install conan
+          $r = conan remote list 2>$null; if ($r -match 'conan-local-index') { conan remote remove conan-local-index }
+          conan remote add conan-local-index "$env:CI_PROJECT_DIR/ext/conan-center-index"
+          python tools/export_conan_recipes.py
 
-          echo "Initialize submodules (includes the custom Qt recipe fork) and export:"
-          git submodule update --init --recursive
-          conan remote add conan-local-index ext/conan-center-index
-          python3 tools/export_conan_recipes.py
+          echo "build-windows"
+          echo ".windows-template"
+          echo "*windows-enable-vs-env (skipped)"
+          echo "*windows-activate-venv (skipped)"
 
-          echo "Install dependencies and generate build files:"
-          conan install . -pr:h msvc_release -pr:b msvc_release --build=missing
-          cmake --preset default
-          cmake --build conanbuild/Release --config Release
+          echo ".build-windows-template"
 
-          ls
+          # MSBuild flags for VS generator: -- /verbosity:minimal "/consoleLoggerParameters:NoSummary;ForceConsoleColor"
+          cmake --build "conanbuild/${env:BUILD_TYPE}" --config "${env:BUILD_TYPE}" --parallel
+          if (! $?) { exit 1 }
+          ctest --test-dir "conanbuild/${env:BUILD_TYPE}" -C "${env:BUILD_TYPE}" -D NightlyTest -D NightlySubmit --rerun-failed --output-on-failure
+          if (("${env:BUILD_TYPE}" -eq "Release") -and ("${env:RUN_BENCHMARKS}" -eq "1")) { cmake --build "conanbuild/${env:BUILD_TYPE}" --config "${env:BUILD_TYPE}" --target run_all_benchmarks }
+          # Keep the packaging directory short: the install tree holds paths of
+          # about 220 characters and the code signer writes a 39-character
+          # temporary suffix next to each file, which must stay below MAX_PATH
+          # (260)
+          $shortPackageDir = "C:\tmp\pkg-${env:BUILD_TYPE}"
+          if (Test-Path $shortPackageDir) { Remove-Item -Recurse -Force $shortPackageDir }
+          New-Item -ItemType Directory -Path $shortPackageDir -Force
+          cpack -G INNOSETUP -C ${env:BUILD_TYPE} --config "conanbuild/${env:BUILD_TYPE}/CPackConfig.cmake" -B $shortPackageDir; if (-not $?) { Get-Content "$shortPackageDir/_CPack_Packages/${env:CPACK_SYSTEM_NAME}/INNOSETUP/ISCCOutput.log"; exit 1 }
+          # run the packaged app's installation selfcheck against the staged
+          # install tree
+          $stagedExe = Get-ChildItem "$shortPackageDir/_CPack_Packages/${env:CPACK_SYSTEM_NAME}/INNOSETUP" -Recurse -Filter "zrythm.exe" | Select-Object -First 1
+          "& $stagedExe.FullName --verify-installation"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # Move the resulting exe files to the expected location for artifacts
+          if (Test-Path "package-${env:BUILD_TYPE}") { Remove-Item -Recurse -Force "package-${env:BUILD_TYPE}" }
+          New-Item -ItemType Directory -Path "package-${env:BUILD_TYPE}" -Force
+          Move-Item "$shortPackageDir\*.exe*" "package-${env:BUILD_TYPE}\"
+      - name: Exfiltrate binaries
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: build
+          path: package-*
+          retention-days: 1
+          overwrite: true
+          include-hidden-files: true
