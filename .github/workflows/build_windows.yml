@@ -33,9 +33,6 @@ jobs:
       - name: Build
         run: |
           echo "configure:windows"
-          echo ".configure-windows-template"
-          conan install . -pr:h ${env:HOST_PROFILE} -pr:b ${env:BUILD_PROFILE} --build=missing --lockfile=conan.lock
-          cmake --preset default -DZRYTHM_WITH_ASIO=ON
           echo ".windows-with-conan"
           echo "*windows-enable-vs-env"
           # Locate the newest VS installation via vswhere (ships with the VS Installer
@@ -60,7 +57,12 @@ jobs:
           conan remote add conan-local-index "$env:CI_PROJECT_DIR/ext/conan-center-index"
           python tools/export_conan_recipes.py
 
-          echo "build-windows"
+          echo ".configure-windows-template"
+          conan install . -pr:h ${env:HOST_PROFILE} -pr:b ${env:BUILD_PROFILE} --build=missing --lockfile=conan.lock
+          cmake --preset default -DZRYTHM_WITH_ASIO=ON
+
+
+          echo "build:windows"
           echo ".windows-template"
           echo "*windows-enable-vs-env (skipped)"
           echo "*windows-activate-venv (skipped)"
