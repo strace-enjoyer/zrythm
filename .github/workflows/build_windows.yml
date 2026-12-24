@@ -4,9 +4,13 @@ on:
   workflow_dispatch: 
 
 env:
+  # shim gitlab ci
+  CI_PROJECT_DIR: "D:/a/zrythm/zrythm"
   # stage: configure
   # .configure-windows-template (revdep of configure:windows)
   GIT_DEPTH: 0
+  # configure:windows
+  BUILD_PROFILE: "msvc_release"
   # stage: build
   # .windows-template
   GIT_SUBMODULE_STRATEGY: recursive
