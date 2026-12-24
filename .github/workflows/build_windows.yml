@@ -30,6 +30,8 @@ jobs:
   build_native_windows:
     runs-on: windows-2025-vs2026
     steps: 
+      - name: Checkout repo
+        uses: actions/checkout@v7
       - name: Build
         run: |
           echo "configure:windows"
